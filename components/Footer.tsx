@@ -55,6 +55,7 @@ export default function Footer() {
           <Link href="/">Home</Link>
           <Link href="/dashboard">Dashboard</Link>
           <Link href="/booking">Healthcare Booking</Link>
+          <Link href="/privacy">Privacy Policy</Link>
         </nav>
 
         <div className="footer-col" id="contact">

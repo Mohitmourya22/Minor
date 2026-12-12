@@ -5,7 +5,8 @@ import type { DoctorBooking } from "@/lib/types";
 
 /** Every booking (newest first) with the patient's profile details. Doctors only. */
 export const GET = route(async () => {
-  await requireDoctor();
+  const doctorId = await requireDoctor();
+  console.info(`[audit] doctor=${doctorId} listed bookings`); // access log (no patient data in it)
   const supabase = db();
 
   const { data: rows, error } = await supabase.from("bookings").select("*")
@@ -38,6 +39,7 @@ export const GET = route(async () => {
       amount: (r.amount_paise ?? 0) / 100,
       paymentStatus: r.payment_status, status: r.status, utr: r.utr ?? "", paymentId: r.razorpay_payment_id ?? "",
       confidential: r.category === "mental-health" || r.category === "sexual-health",
+      notifyFailed: r.payment_status === "paid" && !r.doctor_notified_at && !!r.notify_error,
     };
   });
   return json(out);

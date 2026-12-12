@@ -6,6 +6,7 @@ import { assertBookingSlotOk, bookingSchema, parseBody } from "@/lib/server/vali
 import { createBookingForUser } from "@/lib/server/bookings";
 import { notifyDoctorEmail } from "@/lib/server/notify";
 import { toBooking } from "@/lib/server/mappers";
+import { requireConsent } from "@/lib/server/consent";
 
 /**
  * Creates the booking as "Awaiting payment". The browser then opens Razorpay Checkout
@@ -14,6 +15,7 @@ import { toBooking } from "@/lib/server/mappers";
  */
 export const POST = route(async (req) => {
   const userId = await requireUserId();
+  await requireConsent(userId);
   await rateLimit("booking", userId, 10, 600);
   const input = await parseBody(req, bookingSchema);
   assertBookingSlotOk(input.date, input.time);

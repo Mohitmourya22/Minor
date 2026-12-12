@@ -3,6 +3,7 @@ import { HttpError, json, route } from "@/lib/server/http";
 import { verifyWebhookSignature } from "@/lib/server/razorpay";
 import { confirmPayment } from "@/lib/server/bookings";
 import { notifyDoctor } from "@/lib/server/notify";
+import { clientIp, rateLimit } from "@/lib/server/rateLimit";
 
 interface WebhookPayload {
   event?: string;
@@ -16,7 +17,9 @@ interface WebhookPayload {
  * secret = RAZORPAY_WEBHOOK_SECRET, events: payment.captured
  */
 export const POST = route(async (req) => {
+  await rateLimit("webhook", clientIp(req), 120, 60); // generous for Razorpay retries, stops floods
   const raw = await req.text(); // the signature is computed over the RAW body
+  if (raw.length > 100_000) throw new HttpError(413, "PAYLOAD_TOO_LARGE", "Body too large.");
   const signature = req.headers.get("x-razorpay-signature") ?? "";
   if (!signature || !verifyWebhookSignature(raw, signature)) {
     throw new HttpError(400, "BAD_SIGNATURE", "Invalid signature.");

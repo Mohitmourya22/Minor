@@ -10,12 +10,18 @@ import { LoadingState } from '@/components/States';
 function PrescriptionContent() {
   const searchParams = useSearchParams();
 
-  const patientName = searchParams.get('patientName') || '';
-  const age = searchParams.get('age') || '';
-  const gender = searchParams.get('gender') || '';
-  const phone = searchParams.get('phone') || '';
-  const history = searchParams.get('history') || '';
   const bookingRef = searchParams.get('ref') || '';
+  // Patient details are handed over by the Doctor Panel through sessionStorage (never in the URL).
+  let stored: Record<string, unknown> = {};
+  if (typeof window !== 'undefined' && /^[A-Za-z0-9_-]{3,40}$/.test(bookingRef)) {
+    try { stored = JSON.parse(window.sessionStorage.getItem(`rx:${bookingRef}`) || '{}') || {}; } catch { stored = {}; }
+  }
+  const str = (k: string) => (typeof stored[k] === 'string' ? (stored[k] as string).slice(0, 3000) : '');
+  const patientName = str('patientName');
+  const age = str('age');
+  const gender = str('gender');
+  const phone = str('phone');
+  const history = str('history');
 
   const initialPatient = {
     name: patientName,

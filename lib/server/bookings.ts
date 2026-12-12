@@ -1,7 +1,7 @@
 import "server-only";
 import { randomInt } from "node:crypto";
 import { db } from "./supabase";
-import { HttpError, badRequest } from "./http";
+import { HttpError, badRequest, conflict } from "./http";
 import type { BookingRow } from "./mappers";
 import type { z } from "zod";
 import type { bookingSchema } from "./validation";
@@ -44,6 +44,16 @@ export async function createBookingForUser(userId: string, input: BookingInput) 
     if (error) dbError("booking reuse", error);
     return { row: updated as BookingRow, needsNotify: false };
   }
+
+  // One booking per category per slot (SLOT_CAPACITY, default 1). A slot is held by a PAID booking, or by an
+  // unpaid one started in the last 15 minutes (so an abandoned payment does not block the slot for ever).
+  const capacity = Math.max(1, Number(process.env.SLOT_CAPACITY) || 1);
+  const holdSince = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+  const { count: taken, error: cErr } = await supabase.from("bookings").select("id", { count: "exact", head: true })
+    .eq("category", category).eq("booking_date", input.date).eq("booking_time", input.time)
+    .or(`payment_status.eq.paid,and(payment_status.eq.unpaid,created_at.gt.${holdSince})`);
+  if (cErr) dbError("slot check", cErr);
+  if ((taken ?? 0) >= capacity) throw conflict("This time slot is already booked. Please choose another time.");
 
   const free = doctor.fee_paise === 0;
   const row = {

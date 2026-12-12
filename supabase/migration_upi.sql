@@ -7,6 +7,7 @@ alter table public.bookings drop constraint if exists bookings_payment_status_ch
 alter table public.bookings add constraint bookings_payment_status_check
   check (payment_status in ('unpaid', 'submitted', 'paid'));
 
--- consultation fee Rs 199 (paise)
-update public.doctors set fee_paise = 19900;
+-- default consultation fee Rs 199 (paise) for NEW doctor rows only.
+-- (The old version also ran "update public.doctors set fee_paise = 19900", which overwrote every doctor's fee on each
+--  re-run. Removed: set fees in Supabase -> Table editor -> doctors.)
 alter table public.doctors alter column fee_paise set default 19900;

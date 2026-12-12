@@ -12,5 +12,9 @@ export const ENV = {
    * While no backend exists the app runs on MOCK services (browser storage).
    * Set NEXT_PUBLIC_USE_MOCKS=false once the backend is live.
    */
-  USE_MOCKS: process.env.NEXT_PUBLIC_USE_MOCKS !== "false",
+  // In PRODUCTION demo mode must be switched on explicitly ("true"); a forgotten variable can never make the live site
+  // keep health data in the browser. In development the old default (mock mode) is unchanged.
+  USE_MOCKS:
+    process.env.NEXT_PUBLIC_USE_MOCKS === "true" ||
+    (process.env.NODE_ENV !== "production" && process.env.NEXT_PUBLIC_USE_MOCKS !== "false"),
 } as const;

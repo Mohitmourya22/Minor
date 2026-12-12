@@ -2,6 +2,7 @@ import "server-only";
 import { db } from "./supabase";
 import type { BookingRow } from "./mappers";
 import { sendMail } from "./email";
+import { optionalEnv } from "./env";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -14,48 +15,21 @@ export function formatSlot(date: string, time: string): string {
 }
 
 const rupees = (paise: number) => `₹${(paise / 100).toLocaleString("en-IN")}`;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const ATTEMPTS = 3;
 
-const CONFIDENTIAL = new Set(["mental-health", "sexual-health"]);
-
-/**
- * PRIVACY RULE: WhatsApp is not a secure medical channel.
- *  - the patient's "reason" is NEVER sent for confidential categories
- *    (mental / sexual health), and the service is shown generically
- *  - for the other categories only a short reason is included
- */
-export function buildDoctorMessage(b: BookingRow, patientPhone: string | null) {
-  const confidential = CONFIDENTIAL.has(b.category);
-  const service = confidential ? "Confidential consultation" : b.service;
-  const slot = formatSlot(b.booking_date, b.booking_time.slice(0, 5));
-  const patient = b.patient_name || "Patient";
-  const contact = b.whatsapp || patientPhone || "not provided";
-  const note = !confidential && b.reason ? b.reason.slice(0, 200) : "";
-
-  const body = [
-    "✅ New AayuMarg booking (paid)",
-    `Ref: ${b.ref}`,
-    `Service: ${service}`,
-    `When: ${slot}`,
-    `Patient: ${patient}`,
-    `Contact: ${contact}`,
-    `Paid: ${rupees(b.amount_paise)}`,
-    note ? `Note: ${note}` : "",
-  ].filter(Boolean).join("\n");
-
-  // Variables for an approved Twilio Content Template ({{1}}..{{5}})
-  const variables = { "1": b.ref, "2": service, "3": slot, "4": patient, "5": contact };
-  return { body, variables };
-}
-
-/** WhatsApp (Twilio) abhi band hai. Purane code ke liye ye ab email bhejta hai. */
+/** Kept so older call sites keep working: doctor alerts are sent by e-mail. */
 export async function notifyDoctor(bookingId: string): Promise<void> {
   await notifyDoctorEmail(bookingId);
 }
 
 /**
- * Email the doctor about a booking (Gmail). Never throws.
- * Called only after a booking is paid through Razorpay (or is free), so the email says "paid".
- * Privacy: the patient's reason is left out for mental / sexual health, like the WhatsApp message.
+ * Email the doctor that a booking is paid (or free). Never throws.
+ * PRIVACY (data minimisation): the e-mail goes through a third-party provider, so it carries NO patient
+ * name, phone, service or reason — only the booking reference, the slot and the amount. The doctor opens
+ * the login-protected Doctor Panel for the details.
+ * Reliability: up to 3 attempts (1.5 s, 3 s back-off). If all fail the error is saved in bookings.notify_error,
+ * the Doctor Panel shows a warning, and the daily /api/cron/notify-retry job tries again.
  */
 export async function notifyDoctorEmail(bookingId: string): Promise<void> {
   const supabase = db();
@@ -65,22 +39,30 @@ export async function notifyDoctorEmail(bookingId: string): Promise<void> {
     if (!b || b.doctor_notified_at) return;
     if (b.payment_status !== "paid") return; // never announce a booking that is not paid
 
-    const { data: profile } = await supabase.from("profiles").select("phone").eq("user_id", b.user_id).maybeSingle();
-    const confidential = CONFIDENTIAL.has(b.category);
-    const lines: (string | null)[] = [
-      b.amount_paise > 0 ? "New booking - PAID online (Razorpay)." : "New booking (free consultation).",
+    const panel = optionalEnv("APP_URL")?.replace(/\/$/, "");
+    const text = [
+      b.amount_paise > 0 ? "New booking - PAID online." : "New booking (free consultation).",
       "",
       `Ref: ${b.ref}`,
-      `Service: ${confidential ? "Confidential consultation" : b.service}`,
       `When: ${formatSlot(b.booking_date, b.booking_time.slice(0, 5))}`,
-      `Patient: ${b.patient_name || "Patient"}`,
-      `Patient WhatsApp: ${b.whatsapp || "not provided"}`,
-      `Profile phone: ${(profile?.phone as string | undefined) || "not provided"}`,
       `Amount: ${rupees(b.amount_paise)}`,
-      b.razorpay_payment_id ? `Razorpay payment ID: ${b.razorpay_payment_id}` : null,
-      !confidential && b.reason ? `Note: ${b.reason.slice(0, 200)}` : null,
-    ];
-    await sendMail(`New paid booking - ${b.ref}`, lines.filter((l): l is string => l !== null).join("\n"));
+      "",
+      `Patient details are in the Doctor Panel${panel ? `: ${panel}/doctor` : "."}`,
+    ].join("\n");
+
+    let lastError = "";
+    let sent = false;
+    for (let attempt = 1; attempt <= ATTEMPTS && !sent; attempt++) {
+      try {
+        await sendMail(`New paid booking - ${b.ref}`, text);
+        sent = true;
+      } catch (e) {
+        lastError = e instanceof Error ? e.message : String(e);
+        console.error(`[notify] email attempt ${attempt}/${ATTEMPTS} failed:`, lastError);
+        if (attempt < ATTEMPTS) await sleep(attempt * 1500);
+      }
+    }
+    if (!sent) throw new Error(lastError || "email failed");
 
     await supabase.from("bookings").update({ doctor_notified_at: new Date().toISOString(), notify_error: null }).eq("id", b.id);
   } catch (e) {
@@ -88,4 +70,17 @@ export async function notifyDoctorEmail(bookingId: string): Promise<void> {
     console.error("[notify] email failed:", msg);
     await supabase.from("bookings").update({ notify_error: msg.slice(0, 300) }).eq("id", bookingId);
   }
+}
+
+/** Daily safety net: re-send alerts for bookings paid 10 min – 3 days ago that were never delivered. */
+export async function retryPendingNotifications(): Promise<{ checked: number }> {
+  const supabase = db();
+  const newest = new Date(Date.now() - 10 * 60 * 1000).toISOString(); // skip ones still being sent right now
+  const oldest = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+  const { data, error } = await supabase.from("bookings").select("id")
+    .eq("payment_status", "paid").is("doctor_notified_at", null)
+    .gt("paid_at", oldest).lt("paid_at", newest).limit(20);
+  if (error) { console.error("[notify] retry lookup:", error.message); return { checked: 0 }; }
+  for (const r of data ?? []) await notifyDoctorEmail(r.id as string);
+  return { checked: data?.length ?? 0 };
 }
