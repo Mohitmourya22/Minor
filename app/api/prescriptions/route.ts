@@ -7,6 +7,17 @@ import { HttpError, json, route } from "@/lib/server/http";
 import { parseBody } from "@/lib/server/validation";
 import { db } from "@/lib/server/supabase";
 import { toPrescription, type PrescriptionRow } from "@/lib/server/mappers";
+import { pqEncryptionEnabled, sealJson } from "@/lib/server/pqcrypto";
+
+/** Doctor-written text is rendered through React (escaped), this is a second line of defence: no HTML tags / script URLs anywhere in the JSON. */
+const MARKUP = /<\s*\/?\s*(?:script|iframe|object|embed|svg|img|link|style|meta|base|form|body|html)\b|javascript:|data:text\/html/i;
+function hasMarkup(v: unknown, depth = 0): boolean {
+  if (depth > 8) return true;
+  if (typeof v === "string") return MARKUP.test(v);
+  if (Array.isArray(v)) return v.some((x) => hasMarkup(x, depth + 1));
+  if (v && typeof v === "object") return Object.values(v as Record<string, unknown>).some((x) => hasMarkup(x, depth + 1));
+  return false;
+}
 
 const prescriptionSchema = z.object({
   rxRef: z.string().trim().min(3).max(60).regex(/^[A-Za-z0-9_-]+$/, "Invalid prescription reference."),
@@ -17,7 +28,8 @@ const prescriptionSchema = z.object({
   patientPhone: z.string().trim().max(30).default(""),
   bookingRef: z.string().trim().max(30).optional(),
   issuedDate: z.string().trim().min(1).max(40),
-  data: z.record(z.string(), z.unknown()).refine((d) => JSON.stringify(d).length <= 200_000, "Prescription is too large."),
+  data: z.record(z.string(), z.unknown()).refine((d) => JSON.stringify(d).length <= 200_000, "Prescription is too large.")
+    .refine((d) => !hasMarkup(d), "Prescription contains characters that are not allowed (HTML or script text)."),
 });
 
 /**
@@ -53,19 +65,22 @@ export const POST = route(async (req) => {
     patient_gender: body.patientGender,
     patient_phone: body.patientPhone,
     booking_ref: body.bookingRef || null,
-    data: body.data,
+    // Hybrid X25519 + ML-KEM-768 envelope when PQ_* keys are configured (see lib/server/pqcrypto.ts); plain JSON otherwise.
+    data: pqEncryptionEnabled() ? sealJson(body.data, `prescription:${body.rxRef}`) : body.data,
     issued_date: body.issuedDate,
   };
 
-  // Upsert: if same rx_ref already exists (and is theirs), update it (doctor edits)
-  const { data, error } = await supabase
-    .from("prescriptions")
-    .upsert(row, { onConflict: "rx_ref" })
-    .select()
-    .single();
+  // No upsert: the owner check and the write must be ONE atomic statement, otherwise two doctors racing on the same
+  // rx_ref could overwrite each other between the lookup above and the write.
+  const q = existing
+    ? supabase.from("prescriptions").update(row).eq("rx_ref", body.rxRef).eq("doctor_id", doctorId)
+    : supabase.from("prescriptions").insert(row);
+  const { data, error } = await q.select().single();
 
   if (error) {
-    console.error("[prescriptions] insert error:", error.message);
+    // 23505 = another doctor created this rx_ref a moment ago; PGRST116 = update matched no row of ours
+    if (error.code === "23505" || error.code === "PGRST116") throw new HttpError(403, "FORBIDDEN", "This prescription belongs to another doctor.");
+    console.error("[prescriptions] write error:", error.message);
     throw new HttpError(500, "SERVER_ERROR", "Could not save prescription.");
   }
 

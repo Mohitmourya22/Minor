@@ -1,6 +1,7 @@
 ﻿import "server-only";
 import type { Booking, CategoryId, MedicalDocument, Profile, Vital } from "@/lib/types";
 import type { PrescriptionData } from "@/lib/types/prescription";
+import { isPqEnvelope, openJson, type PqEnvelope } from "./pqcrypto";
 
 /* ---------- row types (database shape) ---------- */
 
@@ -22,7 +23,7 @@ export interface BookingRow {
   patient_id: string | null; patient_name: string | null; attachments: string[];
   status: string; payment_status: "unpaid" | "submitted" | "paid"; amount_paise: number;
   razorpay_order_id: string | null; razorpay_payment_id: string | null;
-  doctor_notified_at: string | null; utr?: string | null; whatsapp?: string | null;
+  doctor_notified_at: string | null; notify_error?: string | null; paid_at?: string | null; utr?: string | null; whatsapp?: string | null;
 }
 
 /* ---------- database -> API (matches lib/types.ts) ---------- */
@@ -75,13 +76,14 @@ export interface PrescriptionRow {
   patient_gender: string;
   patient_phone: string;
   booking_ref: string | null;
-  data: PrescriptionData;
+  data: PrescriptionData | PqEnvelope; // PqEnvelope when hybrid encryption (lib/server/pqcrypto.ts) is enabled
   issued_date: string;
   created_at: string;
 }
 
 export const toPrescription = (r: PrescriptionRow): PrescriptionData & { id: string; rxRef: string; issuedDate: string } => ({
-  ...r.data,
+  // rows written before encryption was switched on are plain JSON and pass straight through
+  ...(isPqEnvelope(r.data) ? openJson<PrescriptionData>(r.data, `prescription:${r.rx_ref}`) : r.data),
   id: r.id,
   rxRef: r.rx_ref,
   issuedDate: r.issued_date,

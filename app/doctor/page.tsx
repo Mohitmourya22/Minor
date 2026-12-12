@@ -106,6 +106,11 @@ export default function Page() {
               <input id="d-search" value={q} maxLength={60} placeholder="Name, ref (AM-…), phone or payment ID" onChange={e => setQ(e.target.value)} />
             </div>
 
+            {data.some(b => b.notifyFailed) && (
+              <div className="error-state" role="alert" style={{ marginTop: 14 }}>
+                E-mail alert could not be sent for {data.filter(b => b.notifyFailed).length} paid booking(s) (marked “Email not sent” below). The bookings are safe and listed here — please check the e-mail settings (Brevo / Gmail).
+              </div>
+            )}
             {actionErr && <div className="error-state" role="alert" style={{ marginTop: 14 }}>{actionErr}</div>}
             {msg && <div className="toast" role="status">{msg}</div>}
 
@@ -125,7 +130,7 @@ export default function Page() {
                           {[b.age && `${b.age} yrs`, b.gender, b.city].filter(Boolean).join(' · ') || 'Profile not filled'}
                         </div>
                       </div>
-                      <span className="pill">{label(b)}</span>
+                      <span className="pill">{label(b)}{b.notifyFailed ? ' · Email not sent' : ''}</span>
                     </div>
 
                     <div className="muted" style={{ marginTop: 10, lineHeight: 1.7 }}>
@@ -142,7 +147,16 @@ export default function Page() {
                     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 14 }}>
                       <Link
                         className="btn btn-primary"
-                        href={`/prescription?patientName=${encodeURIComponent(b.patientName)}&age=${encodeURIComponent(b.age || '')}&gender=${encodeURIComponent(b.gender || '')}&phone=${encodeURIComponent(b.whatsapp || b.profilePhone || '')}&history=${encodeURIComponent(b.reason || '')}&ref=${encodeURIComponent(b.ref)}`}
+                        href={`/prescription?ref=${encodeURIComponent(b.ref)}`}
+                        onClick={() => {
+                          // Patient details go through sessionStorage, NOT the URL (URLs end up in history / logs).
+                          try {
+                            sessionStorage.setItem(`rx:${b.ref}`, JSON.stringify({
+                              patientName: b.patientName, age: b.age || '', gender: b.gender || '',
+                              phone: b.whatsapp || b.profilePhone || '', history: b.reason || '',
+                            }))
+                          } catch { /* storage blocked: the doctor fills the form by hand */ }
+                        }}
                       >
                         <FileText size={15} /> Write Prescription
                       </Link>

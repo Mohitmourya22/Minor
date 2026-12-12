@@ -45,6 +45,8 @@ export interface DoctorBooking {
   whatsapp: string; profilePhone: string;
   amount: number; paymentStatus: "unpaid" | "submitted" | "paid"; status: string; utr: string; paymentId: string;
   confidential: boolean;
+  /** Paid, but the e-mail alert to the doctor could not be sent (the booking is still listed here). */
+  notifyFailed?: boolean;
 }
 
 export interface FamilyMember { id: string; name: string; relation: string }

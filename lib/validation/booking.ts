@@ -6,6 +6,17 @@ export const MAX_DAYS_AHEAD = 90;
 export const MAX_REASON_WORDS = 150;
 const IST_MS = 5.5 * 60 * 60 * 1000;
 
+/** Clinic hours (IST). First and last bookable start time. Override with NEXT_PUBLIC_BOOKING_OPEN_HOUR / _CLOSE_HOUR (0-23). */
+const hourEnv = (v: string | undefined, d: number) => (v !== undefined && /^\d{1,2}$/.test(v) && Number(v) <= 23 ? Number(v) : d);
+export const OPEN_HOUR = hourEnv(process.env.NEXT_PUBLIC_BOOKING_OPEN_HOUR, 8);
+export const CLOSE_HOUR = hourEnv(process.env.NEXT_PUBLIC_BOOKING_CLOSE_HOUR, 21);
+const hh12 = (h: number) => `${h % 12 === 0 ? 12 : h % 12}:00 ${h < 12 ? "AM" : "PM"}`;
+const withinHours = (time: string) => {
+  const [h, m] = time.split(":").map(Number);
+  const mins = h * 60 + m;
+  return mins >= OPEN_HOUR * 60 && mins <= CLOSE_HOUR * 60;
+};
+
 const pad = (n: number) => String(n).padStart(2, "0");
 
 /** Current IST date & time pieces for a given instant. */
@@ -26,7 +37,13 @@ export function slotMs(date: string, time: string): number {
 /** Earliest bookable slot = now + 2 h, rounded UP to the next 15 minutes. */
 export function earliestSlot(now: number = Date.now()) {
   const step = 15 * 60 * 1000;
-  const t = Math.ceil((now + MIN_LEAD_HOURS * 3600 * 1000) / step) * step;
+  let t = Math.ceil((now + MIN_LEAD_HOURS * 3600 * 1000) / step) * step;
+  const p = istParts(t);
+  if (!withinHours(p.time)) { // outside clinic hours -> next opening time
+    const [h] = p.time.split(":").map(Number);
+    const dayStart = slotMs(p.date, "00:00");
+    t = h < OPEN_HOUR ? dayStart + OPEN_HOUR * 3600 * 1000 : dayStart + 24 * 3600 * 1000 + OPEN_HOUR * 3600 * 1000;
+  }
   return istParts(t);
 }
 
@@ -41,6 +58,7 @@ export function formatEarliest(now: number = Date.now()): string {
 export function checkSlot(date: string, time: string, now: number = Date.now()): Check {
   const ms = slotMs(date, time);
   if (Number.isNaN(ms)) return "Please choose a valid date and time.";
+  if (!withinHours(istParts(ms).time)) return `Bookings are available between ${hh12(OPEN_HOUR)} and ${hh12(CLOSE_HOUR)} (IST).`;
   if (ms < now + MIN_LEAD_HOURS * 3600 * 1000 - 60 * 1000) { // 1 min grace for clock drift
     return `Bookings must be at least ${MIN_LEAD_HOURS} hours from now. Earliest available: ${formatEarliest(now)} (IST).`;
   }

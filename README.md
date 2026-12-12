@@ -12,7 +12,7 @@ AayuMarg is a calm digital space for families to manage a care profile, health v
 - **Family care** — switch between family members.
 
 ## Tech stack
-Next.js (App Router) · React · TypeScript · Clerk (auth) · Supabase (database + private storage) · Nodemailer / Gmail (email alerts) · zod (server validation) · lucide-react · plain CSS design tokens (`app/globals.css`).
+Next.js (App Router) · React · TypeScript · Clerk (auth) · Supabase (database + private storage) · Brevo API or Nodemailer/Gmail (email alerts) · zod (server validation) · lucide-react · plain CSS design tokens (`app/globals.css`).
 
 ## Installation
 ```bash
@@ -34,10 +34,16 @@ Full list with comments in `.env.example`. Add the same names on Vercel (Project
 | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Database + file storage (server only, never `NEXT_PUBLIC_`) |
 | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` | Razorpay (test keys `rzp_test_…` first, live `rzp_live_…` later). Secrets are server only |
 | `APP_URL` | Your site address |
-| `GMAIL_USER`, `GMAIL_APP_PASSWORD`, `NOTIFY_EMAIL_TO` | Booking / payment emails to the doctor |
+| `BREVO_API_KEY`, `EMAIL_FROM`, `EMAIL_FROM_NAME` | Booking alert emails via Brevo (free 300/day). `EMAIL_FROM` must be a verified sender on your own domain |
+| `GMAIL_USER`, `GMAIL_APP_PASSWORD` | Fallback e-mail (used only if Brevo is not set or fails) |
+| `NOTIFY_EMAIL_TO` | Who gets the alerts (comma-separated for several doctors) |
+| `CRON_SECRET` | Protects `/api/cron/notify-retry` (daily re-send of undelivered alerts, see `vercel.json`) |
+| `NEXT_PUBLIC_BOOKING_OPEN_HOUR`, `NEXT_PUBLIC_BOOKING_CLOSE_HOUR`, `SLOT_CAPACITY` | Clinic hours (IST, default 8–21) and bookings per category per slot (default 1) |
+| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | Shared rate limiting (without them a weaker per-instance limiter is used) |
+| `CSP_REPORT_ONLY` | `true` = Content-Security-Policy in log-only mode (emergency switch) |
 
 ## Database setup (Supabase → SQL Editor)
-Run once, in this order (all are safe to re-run):
+Run once, in this order (all are safe to re-run; none of them changes existing doctor fees):
 1. `supabase/schema.sql` — base tables (new project only)
 2. `supabase/migration_upi.sql` — UPI payment columns
 3. `supabase/migration_whatsapp.sql` — patient WhatsApp number on bookings
@@ -76,17 +82,17 @@ Shared rules live in `lib/validation/` and are re-checked on the server with zod
 ```
 app/              pages: landing, dashboard, profile, vitals, documents, booking, doctor
 app/api/          server routes: users, vitals, documents, bookings, payments, doctor, pricing
-components/       AppNav, Footer, States, BookingCategories, UpiPayPanel, ContactSoon, AuthTokenBridge
+components/       AppNav, Footer, States, BookingCategories, RazorpayPayPanel, ContactSoon, AuthTokenBridge
 lib/api/          client.ts (only fetch), endpoints.ts, errors.ts
 lib/services/     profile / vitals / documents / booking  (mock OR real API)
 lib/validation/   shared validators (common, profile, vitals, booking)
 lib/data/         india-locations.json (states + cities)
 lib/server/       server-only code: auth, doctor guard, bookings, notify (email), validation, supabase
 lib/hooks/        useProfile, useVitals, useDocuments, useBooking, useAiChat
-lib/config/       env.ts, upi.ts
+lib/config/       env.ts
 mocks/            demo-mode data
 supabase/         schema.sql + migrations
-middleware.ts     Clerk route protection (/dashboard /profile /vitals /documents /booking /doctor)
+proxy.ts          Clerk route protection (/dashboard /profile /vitals /documents /booking /doctor /prescription)
 ```
 Data flow: `UI → hook → service → API client → Next.js API route → Supabase`.
 With `NEXT_PUBLIC_USE_MOCKS=true` services use browser storage instead of the API.
@@ -104,9 +110,17 @@ Standard Next.js: `npm run build && npm start`, or deploy to Vercel with the env
 - [BACKEND_SETUP.md](BACKEND_SETUP.md) — backend details (the Razorpay / Twilio parts are no longer used; UPI mode is current).
 - [API_CONTRACT.md](API_CONTRACT.md) — REST routes.
 
+## Security & privacy (summary)
+- **Access control:** every API call is tied to the signed-in Clerk user; every query is filtered by that id, so changing an id in a URL cannot reveal someone else's data. Doctor routes check the `doctor` role on the server.
+- **Uploads:** PDF/JPG/PNG/WebP only; extension must match the real type (bytes are checked), `.php/.js/.html/.svg/...` anywhere in the name is refused, PDFs with JavaScript/embedded files and images carrying code are refused, private bucket, 100 files per user.
+- **XSS:** React escapes output (no `dangerouslySetInnerHTML`), inputs are validated with zod on the server, an enforced Content-Security-Policy is sent in production.
+- **CSRF/CORS:** no CORS headers (same-origin API); cross-site POST/PUT/DELETE is rejected.
+- **Rate limiting:** every authenticated call has a per-user limit plus stricter limits on booking, payment, upload, etc.
+- **E-mails** contain only the booking reference, slot and amount - no patient details.
+- **Consent:** profile form needs the Privacy Policy tick; acceptance (version + time) is stored in Clerk private metadata. `/privacy` is a draft - have it reviewed by a lawyer.
+
 ## Known limitations
-- Payments are manual UPI: the doctor verifies each one by hand.
+- Old UPI-QR bookings (`payment_status = 'submitted'`) can still be confirmed by hand in the Doctor Panel. When none are left, remove `app/api/doctor/confirm`, `confirmManualPayment` and the button.
 - All doctors see all bookings (no per-category doctor split yet).
 - No AI UI yet (service + hook are ready in `lib/ai/`).
-- No rate limiting yet (e.g. Upstash) and no cancellation / refund flow.
-- Hero/feature photos are hot-linked from Unsplash/Pexels; download them into `public/assets/` before production.
+- No cancellation / refund flow and no self-service 'delete my account' (DPDP erasure is handled by e-mail request for now).

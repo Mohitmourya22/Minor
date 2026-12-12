@@ -1,6 +1,9 @@
 import "server-only";
 import { z } from "zod";
-import { badRequest } from "./http";
+import { HttpError, badRequest } from "./http";
+
+/** Prescriptions may carry 200 KB of JSON; nothing else comes close. Bigger bodies are refused before parsing. */
+const MAX_JSON_BYTES = 300_000;
 import {
   checkAddressLine, checkAge, checkCityText, checkGender, checkMobile, checkName, checkPincode, collapseSpaces, type Check,
 } from "@/lib/validation/common";
@@ -8,6 +11,9 @@ import { STATES } from "@/lib/validation/profile";
 import { checkReason, checkSlot, checkWhatsapp, cleanReason, cleanWhatsapp } from "@/lib/validation/booking";
 import { checkBp, checkVitalDate, LIMITS } from "@/lib/validation/vitals";
 import { todayIst } from "@/lib/validation/booking";
+import { hasDangerousText } from "@/lib/validation/common";
+
+const safeText = (v: string) => !hasDangerousText(v);
 
 const text = (max: number) => z.string().trim().max(max);
 
@@ -61,15 +67,15 @@ export const vitalSchema = z.object({
 export const CATEGORY_IDS = ["elderly", "second-opinion", "mental-health", "sexual-health"] as const;
 
 export const bookingSchema = z.object({
-  service: z.string().trim().min(1).max(100),
+  service: z.string().trim().min(1).max(100).refine(safeText, "Invalid service."),
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
   reason: z.string().max(3000).default("").superRefine(rule(checkReason)).transform(cleanReason),
   category: z.enum(CATEGORY_IDS).optional(),
-  patientId: text(100).optional(),
+  patientId: text(100).refine(safeText, "Invalid patient.").optional(),
   patientName: text(100).refine((v) => !/[<>{}`\\]/.test(v), "Invalid name.").optional(),
   whatsapp: z.string().max(30).superRefine(rule(checkWhatsapp)).transform(cleanWhatsapp),
-  attachments: z.array(text(200)).max(6).optional(),
+  attachments: z.array(text(200).refine(safeText, "Invalid file name.")).max(6).optional(),
 });
 
 export const verifyPaymentSchema = z.object({
@@ -84,8 +90,13 @@ export const createOrderSchema = z.object({ bookingId: z.string().uuid() });
 export async function parseBody<T extends z.ZodType>(req: Request, schema: T): Promise<z.infer<T>> {
   let raw: unknown;
   try {
-    raw = await req.json();
-  } catch {
+    const declared = Number(req.headers.get("content-length") || 0);
+    if (declared > MAX_JSON_BYTES) throw new HttpError(413, "PAYLOAD_TOO_LARGE", "Request is too large.");
+    const text = await req.text();
+    if (text.length > MAX_JSON_BYTES) throw new HttpError(413, "PAYLOAD_TOO_LARGE", "Request is too large.");
+    raw = JSON.parse(text);
+  } catch (e) {
+    if (e instanceof HttpError) throw e;
     throw badRequest("Request body must be valid JSON.");
   }
   const parsed = schema.safeParse(raw);

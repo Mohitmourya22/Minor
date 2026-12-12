@@ -58,11 +58,13 @@ export async function apiRequest<T>(endpoint: string, options: RequestOptions = 
   if (!res.ok) {
     // Our own API sends short, safe validation messages for 400 / 409; show those to the user.
     let msg = friendlyMessage(res.status);
-    if (res.status === 400 || res.status === 409) {
+    if (res.status === 400 || res.status === 409 || res.status === 403) {
       try {
         const j = await res.json();
         const m = j?.error?.message;
-        if (typeof m === "string" && m.length < 300 && !m.startsWith("Invalid fields")) msg = m;
+        // 403 is only shown for the consent prompt; every other 403 keeps the generic text.
+        const ok = res.status !== 403 || j?.error?.code === "CONSENT_REQUIRED";
+        if (ok && typeof m === "string" && m.length < 300 && !m.startsWith("Invalid fields")) msg = m;
       } catch { /* keep the generic message */ }
     }
     throw new ApiError(res.status, "HTTP_ERROR", msg);

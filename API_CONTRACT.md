@@ -13,6 +13,9 @@ Bodies are JSON unless noted. Types: `lib/types.ts`.
 | Current user | GET | `/auth/me` | Yes | — | `{ id, email, name }` | REAL |
 | Get profile | GET | `/users/profile` | Yes | — | `Profile` (404 if none) | REAL |
 | Save profile | PUT | `/users/profile` | Yes | `Profile` | `Profile` | REAL |
+| Privacy consent status | GET | `/users/consent` | Yes | — | `{ accepted, version, at }` | REAL |
+| Record privacy consent | POST | `/users/consent` | Yes | `{ accepted: true }` | `{ accepted, version }` | REAL |
+| Retry undelivered doctor e-mails | GET | `/cron/notify-retry` | `CRON_SECRET` bearer | — | `{ checked }` | REAL (cron only) |
 | List vitals | GET | `/vitals` | Yes | — | `Vital[]` newest first | REAL |
 | Latest vital | GET | `/vitals/latest` | Yes | — | `Vital` (404 if none) | REAL |
 | Add vital | POST | `/vitals` | Yes | `Vital` | `Vital` (with `id`) | REAL |
@@ -50,3 +53,8 @@ Responses are informational, not medical diagnosis. AI calls use a 30 s timeout.
 
 ## Privacy note
 Mock mode keeps data in `localStorage` for demos only. Do not store real patient data there; the backend replaces it.
+
+## Security additions (additive, no existing contract changed)
+- `DELETE /api/users/consent` - withdraw consent (200 `{accepted:false}`).
+- `POST /api/bookings`, `POST /api/vitals`, `POST /api/documents` can now return `403 CONSENT_REQUIRED` until `POST /api/users/consent` was called for the current policy version.
+- Request bodies above 300 KB return `413 PAYLOAD_TOO_LARGE`; cross-site mutating requests return `403 FORBIDDEN`.

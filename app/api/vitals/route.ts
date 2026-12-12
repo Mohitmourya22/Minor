@@ -4,6 +4,7 @@ import { db } from "@/lib/server/supabase";
 import { HttpError, json, route } from "@/lib/server/http";
 import { parseBody, vitalSchema } from "@/lib/server/validation";
 import { toVital, type VitalRow } from "@/lib/server/mappers";
+import { requireConsent } from "@/lib/server/consent";
 
 const fail = (msg: string, e: { message: string }) => {
   console.error(`[db] ${msg}:`, e.message);
@@ -21,6 +22,7 @@ export const GET = route(async () => {
 
 export const POST = route(async (req) => {
   const userId = await requireUserId();
+  await requireConsent(userId);
   await rateLimit("vitals-add", userId, 30, 600);
   const v = await parseBody(req, vitalSchema);
   const { data, error } = await db().from("vitals").insert({ user_id: userId, ...v }).select().single();

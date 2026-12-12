@@ -4,7 +4,11 @@ import Footer from '../../components/Footer'
 import { ErrorState, LoadingState } from '../../components/States'
 import { useProfile } from '../../lib/hooks/useProfile'
 import { useUser } from '@clerk/nextjs'
+import Link from 'next/link'
 import { Save } from 'lucide-react'
+import { ENV } from '../../lib/config/env'
+import { apiRequest } from '../../lib/api/client'
+import { SITE } from '../../lib/site'
 import { useEffect, useState } from 'react'
 import type { Profile } from '../../lib/types'
 import { OTHER, STATES, citiesOf, cleanProfile, validateProfile, type ProfileErrors } from '../../lib/validation/profile'
@@ -28,6 +32,16 @@ export default function Page() {
   const [errs, setErrs] = useState<ProfileErrors>({})
   const [touched, setTouched] = useState<Record<string, boolean>>({})
   const [cityOther, setCityOther] = useState(false)
+  const [consent, setConsent] = useState(false)
+  const [consentSaved, setConsentSaved] = useState(false) // already recorded for the current policy version
+  const [consentErr, setConsentErr] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (ENV.USE_MOCKS) return
+    apiRequest<{ accepted: boolean }>('/users/consent')
+      .then(r => { if (r.accepted) { setConsent(true); setConsentSaved(true) } })
+      .catch(() => { /* not fatal: the box simply starts unticked */ })
+  }, [])
 
   // Fill the form once the profile has loaded (or default the name from Clerk).
   useEffect(() => {
@@ -70,6 +84,12 @@ export default function Page() {
       const first = Object.keys(found)[0]
       document.getElementById(`pf-${first}`)?.focus()
       return
+    }
+    if (!consent) { setConsentErr('Please accept the Privacy Policy to save your profile.'); return }
+    setConsentErr(null)
+    if (!ENV.USE_MOCKS && !consentSaved) {
+      try { await apiRequest('/users/consent', { method: 'POST', body: { accepted: true } }); setConsentSaved(true) }
+      catch { setConsentErr('Could not record your consent. Please try again.'); return }
     }
     if (await save(cleaned)) setSaved(true)
   }
@@ -215,6 +235,17 @@ export default function Page() {
                   </div>
                 </div>
               )}
+
+              <div className="field">
+                <label style={{ display: 'flex', gap: 10, alignItems: 'flex-start', fontWeight: 400 }}>
+                  <input type="checkbox" checked={consent} onChange={e => { setConsent(e.target.checked); setConsentErr(null) }} style={{ marginTop: 4 }} />
+                  <span>
+                    I have read the <Link href="/privacy" target="_blank">Privacy Policy</Link> and I agree that AayuMarg may process my (and my family members’) health information to provide consultations. I can withdraw this consent any time by writing to {SITE.email}.
+                    {Number(p.age) > 0 && Number(p.age) < 18 && <b> Patients under 18 need a parent or legal guardian to give this consent.</b>}
+                  </span>
+                </label>
+                {consentErr && <small role="alert" style={{ color: 'var(--error, #b3261e)' }}>{consentErr}</small>}
+              </div>
 
               {saveError && <div className="error-state" role="alert">{saveError}</div>}
 

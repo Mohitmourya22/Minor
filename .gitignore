@@ -1,7 +1,13 @@
 node_modules
 .next
 out
-.env*.local
+# secrets - never commit real env files (only .env.example is tracked)
+.env
+.env.*
+!.env.example
+.vercel
+*.pem
+*.key
 npm-debug.log*
 *.tsbuildinfo
 *.patch
